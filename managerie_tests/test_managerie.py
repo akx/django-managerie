@@ -135,3 +135,28 @@ def test_str_type_maps_to_charfield():
         warnings.simplefilter("error")
         form = ArgumentParserForm(parser=parser)
     assert isinstance(form.fields["name"], forms.CharField)
+
+
+DOWNLOAD_COMMAND_URL = "/admin/managerie/managerie_test_app/mg_download_command/"
+
+
+@pytest.mark.django_db
+def test_download(admin_client):
+    resp = admin_client.post(DOWNLOAD_COMMAND_URL, {"start": "2026-12-01", "end": ""})
+    assert resp.status_code == 200
+    assert resp["Content-Disposition"] == 'attachment; filename="download-2026.txt"'
+    assert resp.getvalue().decode() == "päiviä: 30\n"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("fail", "message"), [("error", "oh no"), ("exit", "&lt;exit: 1&gt;")])
+def test_no_download_on_failure(admin_client, fail, message):
+    resp = admin_client.post(DOWNLOAD_COMMAND_URL, {"start": "2026-12-01", "fail": fail})
+    assert "Content-Disposition" not in resp
+    assert message in resp.content.decode()
+
+
+@pytest.mark.django_db
+def test_invalid_custom_type_value(admin_client):
+    resp = admin_client.post(DOWNLOAD_COMMAND_URL, {"start": "yesterday"})
+    assert resp.context["form"].errors == {"start": ["Invalid fromisoformat value: 'yesterday'"]}

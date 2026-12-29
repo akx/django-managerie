@@ -76,6 +76,21 @@ This will cause Managerie to add a text-area to the form, which will be passed t
 
 Note that `sys.stdin.buffer` (binary mode) is not supported.
 
+### Downloading the output
+
+By default, Managerie shows the standard output of the command on the page.
+If the output is large, or meant to be saved as a file,
+set the `managerie_download_filename` attribute on your command class, e.g. to `"export.csv"`.
+
+If the command succeeds, the browser will then download its standard output as a file with that name.
+The standard error stream is not shown in that case.
+If the command fails or exits early, the page shows the error as usual, and there is no download.
+
+The command can also set `self.managerie_download_filename` while it is running,
+e.g. to include its arguments in the filename, but the class must still have a non-empty value.
+
+The output is written to a temporary file on the server, and the download only starts when the command has finished.
+
 ## TODO
 
 - More `argparse` action support

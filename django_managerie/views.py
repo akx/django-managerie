@@ -1,5 +1,6 @@
 import io
 import sys
+import tempfile
 import time
 import traceback
 from collections.abc import Iterable
@@ -11,7 +12,8 @@ from django import forms
 from django.apps import apps
 from django.apps.config import AppConfig
 from django.contrib.auth.mixins import AccessMixin
-from django.http import Http404, HttpResponse
+from django.http import FileResponse, Http404
+from django.http.response import HttpResponseBase
 from django.views.generic import FormView, TemplateView
 
 from django_managerie.commands import ManagementCommand
@@ -28,6 +30,25 @@ def redirect_stdin_binary(input_bin_stream: BinaryIO):
         yield
     finally:
         sys.stdin = old_stdin
+
+
+class BinaryFileTextWriter(io.TextIOBase):
+    """
+    Writes text to a binary file as UTF-8, without ever closing the file.
+
+    Django's `OutputWrapper` flushes its target when it is garbage collected,
+    so the target must remain usable even if the file has been closed by then.
+    """
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self._file.write(text.encode("UTF-8"))
+        return len(text)
 
 
 class ManagerieBaseMixin:
@@ -130,27 +151,30 @@ class ManagerieCommandView(ManagerieBaseMixin, StaffRequiredMixin, FormView):
         )
         return context
 
-    def form_valid(self, form: ArgumentParserForm) -> HttpResponse:
+    def get_stdin(self, form: ArgumentParserForm) -> BinaryIO:
+        if stdin_file := form.cleaned_data.pop("_managerie_stdin_file", None):
+            return stdin_file.file
+        if stdin_content := form.cleaned_data.pop("_managerie_stdin_content", None):
+            return io.BytesIO(stdin_content.encode("UTF-8"))
+        return io.BytesIO()
+
+    def form_valid(self, form: ArgumentParserForm) -> HttpResponseBase:  # type: ignore[override]
         # This mimics BaseCommand.run_from_argv():
         options = dict(form.cleaned_data)
         # "Move positional args out of options to mimic legacy optparse"
         args = options.pop("args", ())
 
-        # Handle input
-        if stdin_file := form.cleaned_data.pop("_managerie_stdin_file", None):
-            stdin_binary = stdin_file.file
-        elif stdin_content := form.cleaned_data.pop("_managerie_stdin_content", None):
-            stdin_binary = io.BytesIO(stdin_content.encode("UTF-8"))
-        else:
-            stdin_binary = io.BytesIO()
-
-        stdout = io.StringIO()
+        cmd = self.get_command_object().get_command_instance()
+        download_file = None
+        if getattr(cmd, "managerie_download_filename", None):
+            download_file = tempfile.TemporaryFile()  # noqa: SIM115 (closed by the response, or below)
+        stdout = BinaryFileTextWriter(download_file) if download_file else io.StringIO()
         stderr = io.StringIO()
         error = None
         error_tb = None
+        exited = False
         t0 = time.time()
-        co = self.get_command_object()
-        with redirect_stdin_binary(stdin_binary), redirect_stdout(stdout), redirect_stderr(stderr):
+        with redirect_stdin_binary(self.get_stdin(form)), redirect_stdout(stdout), redirect_stderr(stderr):
             options.update(
                 {
                     "traceback": True,
@@ -160,21 +184,29 @@ class ManagerieCommandView(ManagerieBaseMixin, StaffRequiredMixin, FormView):
                     "stderr": stderr,
                 },
             )
-            cmd = co.get_command_instance()
             try:
                 cmd._managerie_request = self.request
                 cmd.execute(*args, **options)
             except SystemExit as se:  # We don't want any stray sys.exit()s to quit the app server
+                exited = True
                 stderr.write(f"<exit: {se}>")
             except Exception as exc:  # noqa: BLE001
                 error = exc
                 error_tb = traceback.format_exc()
+
+        if download_file:
+            if not (error or exited):
+                download_file.seek(0)
+                # The command may have changed the filename while running.
+                return FileResponse(download_file, as_attachment=True, filename=cmd.managerie_download_filename)
+            download_file.close()  # The output may be incomplete, so don't offer it.
+
         context = self.get_context_data(
             executed=True,
             form=form,
             error=error,
             error_tb=error_tb,
-            stdout=stdout.getvalue(),
+            stdout=(stdout.getvalue() if isinstance(stdout, io.StringIO) else ""),
             stderr=stderr.getvalue(),
             duration=(time.time() - t0),
         )

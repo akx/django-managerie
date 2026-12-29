@@ -1,6 +1,5 @@
 import argparse
-import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from django import forms
@@ -18,6 +17,31 @@ FIELD_CLASS_MAP: Mapping[Any, type[forms.Field]] = {
     str: forms.CharField,
     None: forms.CharField,
 }
+
+
+class ArgumentTypeField(forms.CharField):
+    """
+    Converts the value with an argument's `type` callable, like `argparse` does.
+    """
+
+    def __init__(self, *, argument_type: Callable[[str], Any], argument_default: Any, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.argument_type = argument_type
+        self.argument_default = argument_default
+
+    def clean(self, value: Any) -> Any:
+        value = super().clean(value)
+        if value in self.empty_values:
+            value = self.argument_default
+            if not isinstance(value, str):  # argparse only converts string defaults
+                return value
+        try:
+            return self.argument_type(value)
+        except argparse.ArgumentTypeError as exc:
+            raise forms.ValidationError(str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            type_name = getattr(self.argument_type, "__name__", repr(self.argument_type))
+            raise forms.ValidationError(f"Invalid {type_name} value: {value!r}") from exc
 
 
 class ArgumentParserForm(forms.Form):
@@ -50,8 +74,6 @@ class ArgumentParserForm(forms.Form):
         if isinstance(action, BOOLEAN_ACTIONS):
             field_cls = forms.BooleanField
         elif isinstance(action, argparse._StoreAction):
-            if action.type not in FIELD_CLASS_MAP:
-                warnings.warn(f"No specific field class for type {action.type!r}")
             if action.choices:
                 # Choices are rendered as strings; coerce the selected one back to the argument's type
                 field_cls = forms.TypedChoiceField
@@ -62,8 +84,12 @@ class ArgumentParserForm(forms.Form):
                 except Exception:  # Might not be len-able, so don't crash  # noqa: BLE001, S110
                     pass
                 field_kwargs["choices"] = [(str(c), str(c)) for c in action.choices]
+            elif action.type in FIELD_CLASS_MAP:
+                field_cls = FIELD_CLASS_MAP[action.type]
             else:
-                field_cls = FIELD_CLASS_MAP.get(action.type, forms.Field)
+                field_cls = ArgumentTypeField
+                field_kwargs["argument_type"] = action.type
+                field_kwargs["argument_default"] = action.default
         if field_cls:
             self.fields[action.dest] = field_cls(**field_kwargs)
 
