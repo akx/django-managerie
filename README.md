@@ -76,6 +76,11 @@ This will cause Managerie to add a text-area to the form, which will be passed t
 
 Note that `sys.stdin.buffer` (binary mode) is not supported.
 
+### Arguments with multiple values
+
+For arguments that take a list of values (e.g. `nargs="+"`), enter one value per line.
+Blank lines, and whitespace around each value, are ignored.
+
 ### Downloading the output
 
 By default, Managerie shows the standard output of the command on the page.
